@@ -1,0 +1,11 @@
+{
+  "name": "RedmiSpeakerTray",
+  "id": "com.mr54.redmispeakertray",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "redmispeakertray-native": {
+      "path": "ext/redmispeakertray-native"
+    }
+  }
+}

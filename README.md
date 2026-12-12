@@ -1,0 +1,82 @@
+# Redmi 电脑音箱托盘控制
+
+用 [Native Shell (nsh)](https://github.com/longbridge/nsh) 写的 **Redmi 电脑音箱** 托盘工具。
+直接走音箱的 USB 厂商 HID 协议，**不需要 Xiaomi C-HUB**，一个 25 MB 的 exe，无运行时依赖。
+
+| 深色 | 浅色 |
+|---|---|
+| ![深色](docs/panel-dark.png) | ![浅色](docs/panel-light.png) |
+
+## 功能
+
+**托盘**
+- 图标随音量分档（静音 / 低 / 中 / 高，Windows 原生喇叭样式），深浅两套随系统主题切换
+- tooltip 实时显示音量（`Redmi 音箱 48%`）
+- **单击** 开↔关面板，**双击** 打开面板
+- 右键菜单：打开/收起面板、托盘滚轮调节音量（默认关）、退出
+- **滚轮调音量**（可选）：悬停图标滚动即 ±1 级，屏幕中下弹出音量提示（位置可改）
+- 面板贴着托盘图标弹出，矮屏幕自动缩短，内容可滚动
+
+**控制面板**（覆盖 C-HUB 全部可控项）
+
+| 分组 | 功能 |
+|---|---|
+| 通道与音量 | USB / 蓝牙 / AUX 切换；音量 16 级 |
+| 音效 | 5 种模式（均衡/低音/人声/游戏/电影）；10 段 EQ（±6 dB）；音效提示音；开关机提示音 |
+| 灯效 | RGB 开关；5 种灯效；亮度；律动颜色；流动速度；呼吸速度；灯效提示音 |
+| 电源 | 自动休眠开关 + 时长；待机开关 + 时长；通道提示音开关 + 音量 |
+| 设置 | 外观（跟随系统 / 浅色 / 深色）；开机自启；音量提示位置 |
+
+每 1.5 秒轮询设备，外部改动（C-HUB、机身旋钮）自动同步。所有设置持久化。
+
+## 运行要求
+
+- Windows 10 1809+ / Windows 11（x64）
+- **无运行时依赖**：不需要 .NET、不需要 nsh、不需要 Rust
+- 音箱通过 **USB 数据线** 连接并开机（蓝牙 / AUX 模式下此协议不可用）
+- 仅在 **PID 0x5086** 这一代固件上验证过
+
+## 安装
+
+到 [Releases](../../releases) 下载 `RedmiSpeakerTray.zip`，解压后运行 `RedmiSpeakerTray.exe`。
+开机自启在面板底部的「设置」里打开。
+
+## 从源码构建
+
+需要 [nsh CLI](https://github.com/longbridge/nsh) 和 Rust 1.97+。
+
+```powershell
+nsh check                              # 类型检查
+nsh test                               # headless 端到端测试（会真实操作音箱）
+nsh test --target windows Shot.test.tsx  # 真实平台截图
+nsh package --target windows -o out --icon assets/app-icon.png
+```
+
+> 托盘滚轮事件依赖 nsh 的 `Tray.onWheel`（Windows 下由框架装低级鼠标钩子实现）。
+> 在它合入上游发版之前，需要用带该功能的 nsh 构建；见 [PR](https://github.com/longbridge/nsh/pulls)。
+
+## 项目结构
+
+```
+App.tsx                  入口：托盘、主题、面板定位、滚轮 OSD
+App.test.tsx             headless 端到端测试（驱动真实设备并回读）
+Shot.test.tsx            真实平台截图测试
+src/Panel.tsx            控制面板
+src/ui.tsx               排版原语：Section / Row / Segmented / Toggle / SliderRow
+src/look.ts              设计 token（浅深两套）与滑块、开关外观
+assets/                  托盘图标（按音量 × 主题）、应用图标
+ext/redmispeakertray-native/   Rust 扩展：HID 协议层
+  src/speaker.rs           收发、TLV 解析、#[class] Speaker
+  src/win.rs               最小 Win32 FFI（setupapi / hid / kernel32）
+PROTOCOL.md              厂商 HID 协议逆向笔记
+```
+
+## 致谢与说明
+
+- 界面设计遵循 [@antfu/design](https://github.com/antfu/design) 的 token 体系与排版规则。
+- 协议通过对 Xiaomi C-HUB 抓包逆向得出，细节见 [PROTOCOL.md](PROTOCOL.md)。
+- 本项目与 Xiaomi 无关，仅供个人学习与使用。
+
+## License
+
+[MIT](LICENSE)

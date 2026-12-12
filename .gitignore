@@ -1,0 +1,13 @@
+# nsh 生成的与 Rust 的构建目录
+.nsh/
+target/
+out/
+**/target/
+
+# 调试日志
+*.log
+*.log.err
+
+# 设计 skill（本地安装，不入库）
+.claude/
+skills-lock.json

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "redmispeakertray-native",
+      "version": "0.1.0",
+      "path": "ext/redmispeakertray-native",
+      "module": "redmispeakertray-native"
+    }
+  ]
+}
