@@ -89,23 +89,34 @@ function App() {
     void Storage.setItem("knobOsd", on ? "on" : "off");
   };
 
+  // 旋钮 OSD 的节奏：拧动中回读一路在变，这时弹只会闪中间值。等它稳定——连续
+  // 两轮（约 1.2 秒）回读同一个值 = 拧完了——再弹一次最终值，停 3 秒。
+  // 本地操作（滚轮、滑块）期间回读可能是排队的中间旧值，一律不当旋钮（v1.1.0 的毛病）。
+  let knobLevel: number | null = null; // 拧动过程中看到的最新值
+  let knobRounds = 0; // 它已经连续几轮没变
   const refresh = async () => {
     if (inFlight) return;
     inFlight = true;
     try {
       const s = await speaker.status();
-      // 音量变化是谁发起的？本地操作（滚轮、面板滑块）先记下 pendingVolume：回读
-      // 等于它就静默生效；对不上的（音箱旋钮、机身音量键等外部改动）弹 OSD。
       const prev = status();
       if (pendingVolume && Date.now() - pendingVolume.at > 5000) pendingVolume = null;
-      if (prev && s.volumeLevel !== prev.volumeLevel) {
-        if (pendingVolume !== null && s.volumeLevel === pendingVolume.level) {
-          pendingVolume = null; // 本地发起的生效了，不弹。
-        } else if (knobOsd()) {
-          showOsd(percentOf(s.volumeLevel)); // 旋钮、机身音量键等外部改动。
+      const lv = s.volumeLevel;
+      if (pendingVolume === null && prev && knobOsd()) {
+        if (lv !== prev.volumeLevel) {
+          knobLevel = lv; // 还在拧
+          knobRounds = 0;
+        } else if (knobLevel !== null) {
+          knobRounds += 1;
+          if (knobRounds >= 2) {
+            showOsd(percentOf(knobLevel), 3000); // 拧完了：读一次准数，停 3 秒
+            knobLevel = null;
+            knobRounds = 0;
+          }
         }
-      } else if (pendingVolume && s.volumeLevel === pendingVolume.level) {
-        pendingVolume = null; // 回读赶上本地预演值，确认完成。
+      } else {
+        knobLevel = null;
+        knobRounds = 0;
       }
       status.set(s);
     } catch {
@@ -116,7 +127,9 @@ function App() {
     }
   };
 
-  const timer = setInterval(refresh, 1500);
+  // 600ms 一轮：拧旋钮时 OSD 数字最多落后 0.6 秒地跟着跳；普通轮询也别拖到 1.5 秒。
+  // 命令 257 字节、走控制管道，这个频率对设备毫无压力。
+  const timer = setInterval(refresh, 600);
   cleanup(() => clearInterval(timer));
   void refresh();
 
@@ -213,13 +226,14 @@ function App() {
   };
   // refresh() 可能比这里先跑（启动时同步调用），所以用函数声明让它提升；
   // 真正弹的时候 osdLevel 等早已初始化（第一次轮询回来至少要几十毫秒）。
-  function showOsd(percent: number) {
+  /** 弹音量提示。滚轮 1.2 秒（快节奏）；旋钮拧完那一下停 3 秒，够看清数字。 */
+  function showOsd(percent: number, ms = 1200) {
     // 面板开着时它自己就显示音量，不再弹 OSD。
     if (shown()) return;
     osdLevel.set(percent);
     setTimeout(placeOsd, 0);
     clearTimeout(osdTimer);
-    osdTimer = setTimeout(() => osdLevel.set(-1), 1200);
+    osdTimer = setTimeout(() => osdLevel.set(-1), ms);
   }
   cleanup(() => clearTimeout(osdTimer));  cleanup(() => clearTimeout(clickTimer));
 
@@ -343,7 +357,7 @@ function PanelBody(props: {
   );
 }
 
-/** 滚轮音量提示：屏幕右下角的小浮窗，1.2 秒后消失。 */
+/** 音量提示（滚轮、旋钮共用）：屏幕中下的小浮窗，滚轮 1.2 秒、旋钮 3 秒后消失。 */
 function Osd(props: { level: Signal<number>; scheme: () => Scheme; osdRef: Signal<WindowRef | null> }) {
   const open = () => props.level() >= 0;
   const t = () => theme(props.scheme());
