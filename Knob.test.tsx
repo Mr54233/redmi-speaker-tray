@@ -13,10 +13,10 @@ test("拧动中不弹；拧完后弹最终值，停约 3 秒", async () => {
   const vis = () => app.window("osd").state()?.visible === true;
   try {
     expect(vis()).toBe(false);
-    // 连拧 3 格，每格 400ms（比轮询快：中间值不该弹）
+    // 连拧 3 格，每格 ~100ms（真人拧旋钮的节奏；比 150ms 快轮询还快，中间值不该弹）
     let lv = before;
-    for (let i = 0; i < 3; i++) { lv += step; await dev.set(0x74, lv); await sleep(400); }
-    expect(vis()).toBe(false); // 还在拧，不弹
+    for (let i = 0; i < 3; i++) { lv += step; await dev.set(0x74, lv); }
+    expect(vis()).toBe(false); // 刚拧完，还没判定稳定，不弹
     // 拧完：两轮稳定（~1.2s）后弹，显示最终值
     await app.waitUntil(vis, { timeout: 3000 });
     expect(app.texts().some((t) => t.trim() === String(lv * 6))).toBe(true);

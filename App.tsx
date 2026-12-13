@@ -92,32 +92,48 @@ function App() {
   // 旋钮 OSD 的节奏：拧动中回读一路在变，这时弹只会闪中间值。等它稳定——连续
   // 两轮（约 1.2 秒）回读同一个值 = 拧完了——再弹一次最终值，停 3 秒。
   // 本地操作（滚轮、滑块）期间回读可能是排队的中间旧值，一律不当旋钮（v1.1.0 的毛病）。
+  // 旋钮拧动的发现：平时 1.5 秒慢慢轮询；一旦回读的音量变了，就切成 150ms 快轮询，
+  // 直到它稳定（约 200ms 没再变）= 拧完了，弹一次最终值、停 3 秒，再回到慢轮询。
+  // 这样从停手到出 OSD 约 0.2-0.4 秒，而平时不白白增加设备流量。
+  const IDLE_MS = 1500;
+  const FAST_MS = 150;
   let knobLevel: number | null = null; // 拧动过程中看到的最新值
-  let knobRounds = 0; // 它已经连续几轮没变
+  let knobStableAt = 0; // 它从什么时候起没再变
+  let fastUntil = 0; // 快轮询到什么时候（拧动期间一直续）
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let period = 0; // 当前定时器的周期，变了才重建
+  const setPeriod = (ms: number) => {
+    if (period === ms) return;
+    period = ms;
+    clearInterval(timer);
+    timer = setInterval(refresh, ms);
+  };
   const refresh = async () => {
     if (inFlight) return;
     inFlight = true;
     try {
       const s = await speaker.status();
       const prev = status();
-      if (pendingVolume && Date.now() - pendingVolume.at > 5000) pendingVolume = null;
+      const now = Date.now();
+      if (pendingVolume && now - pendingVolume.at > 5000) pendingVolume = null;
       const lv = s.volumeLevel;
       if (pendingVolume === null && prev && knobOsd()) {
         if (lv !== prev.volumeLevel) {
           knobLevel = lv; // 还在拧
-          knobRounds = 0;
+          knobStableAt = now;
+          fastUntil = now + 3000;
         } else if (knobLevel !== null) {
-          knobRounds += 1;
-          if (knobRounds >= 2) {
-            showOsd(percentOf(knobLevel), 3000); // 拧完了：读一次准数，停 3 秒
+          if (now - knobStableAt >= 200) {
+            showOsd(percentOf(knobLevel), 3000); // 拧完了：显示准数，停 3 秒
             knobLevel = null;
-            knobRounds = 0;
+            fastUntil = 0;
           }
         }
       } else {
         knobLevel = null;
-        knobRounds = 0;
+        fastUntil = 0;
       }
+      setPeriod(now < fastUntil ? FAST_MS : IDLE_MS);
       status.set(s);
     } catch {
       status.set(null);
@@ -126,11 +142,8 @@ function App() {
       inFlight = false;
     }
   };
-
-  // 600ms 一轮：拧旋钮时 OSD 数字最多落后 0.6 秒地跟着跳；普通轮询也别拖到 1.5 秒。
-  // 命令 257 字节、走控制管道，这个频率对设备毫无压力。
-  const timer = setInterval(refresh, 600);
   cleanup(() => clearInterval(timer));
+  setPeriod(IDLE_MS);
   void refresh();
 
   // ---- 面板开↔关，贴着托盘图标弹出 ----
