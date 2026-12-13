@@ -1,4 +1,4 @@
-// Redmi 电脑音箱托盘控制（nsh 版）：托盘 + 控制面板 + 滚轮音量提示。
+// Redmi 电脑音箱托盘控制（nsh 版）：托盘 + 控制面板 + 音量提示（滚轮、旋钮）。
 import { cleanup, colorScheme, effect, Image, mount, setColorScheme, Scroll, type Bounds, type Signal, signal, Storage, Text, View } from "nsh";
 import { Window, Tray, Application, displays, type WindowRef } from "nsh/desktop";
 import { Speaker, type SpeakerStatus } from "redmispeakertray-native";
@@ -76,12 +76,37 @@ function App() {
   const shown = signal(false);
   void Storage.getItem("panelOpen").then((v) => { if (v === "1") shown.set(true); });
   let inFlight = false;
+  // 最近一次本地发起、还没被轮询确认的音量等级。null = 没有未确认的本地操作。
+  // 带时间戳：设备应用慢（命令在途）时回读还是旧值，别急着清，5 秒后兜底过期。
+  let pendingVolume: { level: number; at: number } | null = null;
+  const markPendingVolume = (level: number) => { pendingVolume = { level, at: Date.now() }; };
+  // 外部音量改动（音箱旋钮、机身键）弹 OSD 的开关，默认开。轮询回读到的音量既不是
+  // 上次的值、也对不上本地刚发的，就是外部改的。
+  const knobOsd = signal(true);
+  void Storage.getItem("knobOsd").then((v) => knobOsd.set(v !== "off"));
+  const setKnobOsd = (on: boolean) => {
+    knobOsd.set(on);
+    void Storage.setItem("knobOsd", on ? "on" : "off");
+  };
 
   const refresh = async () => {
     if (inFlight) return;
     inFlight = true;
     try {
       const s = await speaker.status();
+      // 音量变化是谁发起的？本地操作（滚轮、面板滑块）先记下 pendingVolume：回读
+      // 等于它就静默生效；对不上的（音箱旋钮、机身音量键等外部改动）弹 OSD。
+      const prev = status();
+      if (pendingVolume && Date.now() - pendingVolume.at > 5000) pendingVolume = null;
+      if (prev && s.volumeLevel !== prev.volumeLevel) {
+        if (pendingVolume !== null && s.volumeLevel === pendingVolume.level) {
+          pendingVolume = null; // 本地发起的生效了，不弹。
+        } else if (knobOsd()) {
+          showOsd(percentOf(s.volumeLevel)); // 旋钮、机身音量键等外部改动。
+        }
+      } else if (pendingVolume && s.volumeLevel === pendingVolume.level) {
+        pendingVolume = null; // 回读赶上本地预演值，确认完成。
+      }
       status.set(s);
     } catch {
       status.set(null);
@@ -186,14 +211,16 @@ function App() {
     y = Math.max(vy + 8, Math.min(y, vy + vh - H - 8));
     w.setBounds({ origin: { x, y } });
   };
-  const showOsd = (percent: number) => {
+  // refresh() 可能比这里先跑（启动时同步调用），所以用函数声明让它提升；
+  // 真正弹的时候 osdLevel 等早已初始化（第一次轮询回来至少要几十毫秒）。
+  function showOsd(percent: number) {
     // 面板开着时它自己就显示音量，不再弹 OSD。
     if (shown()) return;
     osdLevel.set(percent);
     setTimeout(placeOsd, 0);
     clearTimeout(osdTimer);
     osdTimer = setTimeout(() => osdLevel.set(-1), 1200);
-  };
+  }
   cleanup(() => clearTimeout(osdTimer));  cleanup(() => clearTimeout(clickTimer));
 
   const stepVolume = async (delta: number) => {
@@ -204,9 +231,10 @@ function App() {
     // 面板、OSD、托盘提示都读同一个字段，所以永远一致。
     const next = Math.max(0, Math.min(16, cur.volumeLevel + delta));
     if (next === cur.volumeLevel) return;
-    const percent = percentOf(next);
-    status.set({ ...cur, volumeLevel: next, volumePercent: percent });
-    showOsd(percent);
+  const percent = percentOf(next);
+  status.set({ ...cur, volumeLevel: next, volumePercent: percent });
+  pendingVolume = { level: next, at: Date.now() };
+  showOsd(percent);
     try {
       await speaker.setVolume(next);
       void refresh();
@@ -258,7 +286,7 @@ function App() {
         onClosePress={closePanel}
         onOpenChange={(e) => { if (!e.open) shown.set(false); }}
       >
-        <PanelBody status={status} schemeChoice={schemeChoice} onSchemeChoice={setSchemeChoice} autostart={autostart} onAutostart={setAutostart} osdPos={osdPos} onOsdPos={setOsdPos} refresh={refresh} />
+        <PanelBody status={status} schemeChoice={schemeChoice} onSchemeChoice={setSchemeChoice} autostart={autostart} onAutostart={setAutostart} osdPos={osdPos} onOsdPos={setOsdPos} knobOsd={knobOsd} onKnobOsd={setKnobOsd} onVolumeSent={markPendingVolume} refresh={refresh} />
       </Window>
       <Osd level={osdLevel} scheme={scheme} osdRef={osd} />
     </>
@@ -274,6 +302,10 @@ function PanelBody(props: {
   onAutostart: (on: boolean) => void;
   osdPos: Signal<OsdPos>;
   onOsdPos: (p: OsdPos) => void;
+  knobOsd: Signal<boolean>;
+  onKnobOsd: (on: boolean) => void;
+  /** 面板滑块发起的音量等级：让轮询把它当本地操作，不当旋钮改动。 */
+  onVolumeSent: (level: number) => void;
   refresh: () => void;
 }) {
   const scheme = () => colorScheme();
@@ -302,6 +334,9 @@ function PanelBody(props: {
           onAutostart={props.onAutostart}
           osdPos={props.osdPos}
           onOsdPos={props.onOsdPos}
+          knobOsd={props.knobOsd}
+          onKnobOsd={props.onKnobOsd}
+          onVolumeSent={props.onVolumeSent}
         />
       </Scroll>
     </View>

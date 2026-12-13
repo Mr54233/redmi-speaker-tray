@@ -36,6 +36,11 @@ export function Panel(props: {
   /** 滚轮音量提示的位置。 */
   osdPos: Signal<"bottom" | "center">;
   onOsdPos: (p: "bottom" | "center") => void;
+  /** 外部音量改动（音箱旋钮）弹提示的开关。 */
+  knobOsd: Signal<boolean>;
+  onKnobOsd: (on: boolean) => void;
+  /** 面板发起的音量：App 记为本地操作，轮询回读时不再当旋钮改动弹 OSD。 */
+  onVolumeSent: (level: number) => void;
 }) {
   const sc = () => props.scheme();
   const hint = signal("");
@@ -101,7 +106,12 @@ export function Panel(props: {
           max={100}
           step={6}
           accessibilityLabel="音量"
-          onChange={({ value }) => { const v = value as number; void send(CMD.volume, v >= 100 ? 16 : Math.round(v / 6), "音量"); }}
+          onChange={({ value }) => {
+            const v = value as number;
+            const lv = v >= 100 ? 16 : Math.round(v / 6);
+            props.onVolumeSent(lv);
+            void send(CMD.volume, lv, "音量");
+          }}
           class="w-full"
         />
         <View class="flex-row justify-between pt-0.5">
@@ -169,6 +179,7 @@ export function Panel(props: {
           />
         </SelectRow>
         <Toggle scheme={sc} label="开机自动启动" checked={props.autostart()} onChange={(on) => props.onAutostart(on)} />
+        <Toggle scheme={sc} label="旋钮音量提示" checked={props.knobOsd()} onChange={(on) => props.onKnobOsd(on)} />
         <SelectRow scheme={sc} label="音量提示位置">
           <Segmented
             scheme={sc}
