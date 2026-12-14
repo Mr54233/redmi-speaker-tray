@@ -10,6 +10,8 @@
 #[cfg(target_os = "windows")]
 mod speaker;
 #[cfg(target_os = "windows")]
+mod tray_wheel;
+#[cfg(target_os = "windows")]
 mod win;
 
 use nsh_core::prelude::*;

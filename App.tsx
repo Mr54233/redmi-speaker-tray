@@ -206,13 +206,23 @@ function App() {
     void Application.setLaunchAtLogin(on).catch((e) => console.warn("开机自启设置失败", e));
   };
 
-  // ---- 托盘滚轮（默认关闭；开启后 nsh 才会为这个图标装低级鼠标钩子）----
+  // ---- 托盘滚轮（app 侧 Rust 扩展实现；上游裁决核心不收托盘滚轮事件）----
+  // 默认关闭；开启时 speaker.enable_wheel 在 Rust 里装钩子并回调本组件的
+  // 处理器（返回的 stop 调用后任务退出、钩子摘除）。
   const wheelOn = signal(false);
-  void Storage.getItem("trayWheel").then((v) => wheelOn.set(v === "on"));
+  // enableWheel 的任务在 Rust 里常驻（disable_wheel 退出）；JS 侧只记开关。
+  const startWheel = () => { void speaker.enableWheel((delta: number) => void stepVolume(delta > 0 ? 1 : -1)); };
+  const stopWheel = () => { speaker.disableWheel(); };
   const setWheel = (on: boolean) => {
     wheelOn.set(on);
     void Storage.setItem("trayWheel", on ? "on" : "off");
+    if (on) { startWheel(); } else { stopWheel(); }
   };
+  void Storage.getItem("trayWheel").then((v) => {
+    const on = v === "on";
+    wheelOn.set(on);
+    if (on) startWheel();
+  });
 
   // ---- 滚轮 OSD：一个悬浮小窗，显示 1.2 秒；位置在设置里选 ----
   const osd = signal<WindowRef | null>(null);
@@ -282,8 +292,6 @@ function App() {
         trayBounds = e.bounds;
         trayClick();
       },
-      // 只有开着时才给 onWheel：nsh 见到它才装钩子，关掉即卸载。
-      ...(wheelOn() ? { onWheel: ({ delta }: { delta: number }) => void stepVolume(delta > 0 ? 1 : -1) } : {}),
       menu: [
         { label: shown() ? "收起面板" : "打开面板", onSelect: togglePanel },
         {
@@ -296,7 +304,7 @@ function App() {
       ],
     });
   });
-  cleanup(() => Tray.set(null));
+  cleanup(() => { stopWheel(); Tray.set(null); });
 
   return (
     <>

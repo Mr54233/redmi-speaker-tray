@@ -1,9 +1,11 @@
 //! 协议层：枚举音箱、收发帧、解析状态，并以 `#[class] Speaker` 暴露给 TSX。
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use nsh_core::prelude::*;
 
+use crate::tray_wheel::{self, WheelHub};
 use crate::win::{self, HANDLE, INVALID_HANDLE_VALUE};
 
 pub const VID: u16 = 0x2717;
@@ -413,13 +415,21 @@ impl SpeakerCmd {
 #[class]
 pub struct Speaker {
     shared: Shared,
+    /// 托盘滚轮的共享队列（enable 后非 None；disable 置回 None）。
+    wheel_hub: Mutex<Option<Arc<WheelHub>>>,
+   /// 当前滚轮 epoch：disable 时作废在途任务。
+    wheel_epoch: Mutex<u64>,
 }
 
 #[class]
 impl Speaker {
     /// 创建一个控制对象；不立即打开设备。
     pub fn new() -> Self {
-        Speaker { shared: Arc::new(Mutex::new(None)) }
+        Speaker {
+            shared: Arc::new(Mutex::new(None)),
+            wheel_hub: Mutex::new(None),
+            wheel_epoch: Mutex::new(0),
+        }
     }
 
     /// 音箱是否已连接（枚举 HID，不打开）。
@@ -459,5 +469,51 @@ impl Speaker {
         let level = level.clamp(0, 16) as u8;
         let shared = this.with(|s| s.shared.clone());
         Later::new(async move { blocking(move || send_frame(&shared, set_frame(CMD_VOLUME, level), CMD_VOLUME)).await.map_err(|e| e.to_string())? })
+    }
+
+    /// 开启托盘滚轮：装低级鼠标钩子（app 自己的泵线程，不占引擎线程），
+    /// 用户在托盘图标上滚滚轮时回调 `listener(delta)`（格数，正上，高分
+    /// 辨率滚轮带分数）。app 侧实现——上游裁决核心不收托盘滚轮事件
+    /// （longbridge/nsh#5893）。
+    // Callback::post 只能在引擎线程（nsh-core 文档），所以这里起一个
+    // 50ms 的 timer 循环任务在引擎线程上 drain 共享队列再 post；任务在
+    // disable 或 epoch 失配时自然退出。`this` 让实例活到任务结束。
+    pub async fn enable_wheel(
+        this: Instance<Self>,
+        #[args(delta)] listener: Callback<f64>,
+    ) {
+        let epoch = {
+            this.with_mut(|s| {
+                let mut e = s.wheel_epoch.lock().expect("wheel epoch");
+                *e += 1;
+                *e
+            })
+        };
+        let hub = tray_wheel::engine_enable(epoch);
+        this.with_mut(|s| {
+            *s.wheel_hub.lock().expect("wheel hub") = Some(hub.clone());
+        });
+        loop {
+            timer(Duration::from_millis(50)).await;
+            // 对象释放或 disable 后退出任务。
+            let current = this.with(|s| *s.wheel_epoch.lock().expect("wheel epoch"));
+            if current != epoch {
+                break;
+            }
+            for raw in hub.drain(epoch) {
+                listener.post(tray_wheel::notches(raw));
+            }
+        }
+    }
+
+    /// 关闭托盘滚轮：摘钩子、作废在途回调与任务。
+    pub fn disable_wheel(&self) {
+        if let Ok(mut e) = self.wheel_epoch.lock() {
+            *e += 1; // 旧任务在下一个 50ms 失配退出
+        }
+        if let Ok(mut h) = self.wheel_hub.lock() {
+            *h = None;
+        }
+       tray_wheel::engine_disable();
     }
 }
