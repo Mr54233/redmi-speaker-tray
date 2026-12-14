@@ -7,6 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
+log = "0.4"
 nsh-core = "0.9.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]

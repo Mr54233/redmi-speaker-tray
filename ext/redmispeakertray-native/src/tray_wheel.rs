@@ -35,10 +35,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::Shell_NotifyIconGetRect;
 use windows::Win32::UI::Shell::NOTIFYICONIDENTIFIER;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, PostMessageW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, KillTimer,
     RegisterClassW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, CW_USEDEFAULT, HHOOK,
-    HMENU, MSG, MsgWaitForMultipleObjects, MSLLHOOKSTRUCT, PEEK_MESSAGE_REMOVE_TYPE, PeekMessageW,
-    PM_REMOVE, QS_ALLINPUT, QS_ALLPOSTMESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WH_MOUSE_LL, WM_APP,
+    PostMessageW, SetTimer, HMENU, MSG, MsgWaitForMultipleObjects, MSLLHOOKSTRUCT,
+    PEEK_MESSAGE_REMOVE_TYPE, PeekMessageW,
+    PM_REMOVE, QS_ALLINPUT, QS_ALLPOSTMESSAGE, WM_TIMER, WINDOW_EX_STYLE, WINDOW_STYLE, WH_MOUSE_LL, WM_APP,
     WM_MOUSEWHEEL, WNDCLASSW,
 };
 
@@ -52,6 +53,10 @@ const NSH_TRAY_UID: u32 = 1;
 const WM_RST_REFRESH: u32 = WM_APP + 16;
 /// 我们的隐藏泵窗口类名。
 const PUMP_CLASS: PCWSTR = w!("RstTrayWheelPump");
+/// 矩形未知时的重试定时器 id（泵窗口上）。
+const RETRY_TIMER: usize = 1;
+/// 重试间隔：图标一般在一两帧内出现。
+const RETRY_MS: u32 = 150;
 
 thread_local! {
     /// 钩子；null = 未装。只由泵线程读写。
@@ -146,6 +151,7 @@ fn cmd_event() -> windows::Win32::Foundation::HANDLE {
 /// 引擎线程调用（speaker.rs 的 enable_wheel）：登记 epoch、通知泵线程装
 /// 钩子。返回 hub 给任务循环 drain。
 pub(crate) fn engine_enable(epoch: u64) -> Arc<WheelHub> {
+    log::info!("wheel: enabled (epoch {epoch})");
     ensure_pump();
     hub().set_epoch(epoch);
     send(Cmd::Enable(epoch));
@@ -259,11 +265,23 @@ fn rx_cmd() -> Result<Cmd, ()> {
 
 /// 泵线程：装钩子 + 缓存一次图标矩形。
 fn attach(epoch: u64) {
+
     CURRENT_EPOCH.with(|e| e.set(epoch));
     refresh_rect();
+    log::info!("wheel: icon frame {:?}", WATCH.get().map(|x| (x.left, x.top, x.right, x.bottom)));
+    // 图标可能还没显示（app 启动早期就开了滚轮）：矩形查不到时用一个
+    // 短定时器重试，查到就停。钩子在矩形未知时会放行所有滚轮，没有这
+    // 个重试它就永远等不到自愈的机会。
+    if WATCH.get().is_none() {
+        arm_retry();
+    }
     if HOOK.with(|h| h.get().0.is_null()) {
         // SAFETY: 钩子回调在本线程的消息循环上投递；窗口已建好。
         let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(hook_proc), None, 0) };
+        match &hook {
+            Ok(_) => log::info!("wheel: hook installed"),
+            Err(e) => log::warn!("wheel: hook not installed: {e:?}"),
+        }
         if let Ok(hook) = hook {
             HOOK.with(|h| h.set(hook));
         }
@@ -280,6 +298,7 @@ fn detach() {
     }
     WATCH.set(None);
     LAST_REFRESH.set(None);
+    disarm_retry();
 }
 
 /// 泵线程：向 shell 重查图标矩形并缓存（跨进程调用，绝不在钩子回调里做）。
@@ -296,13 +315,19 @@ fn refresh_rect() {
     };
     // SAFETY: id 是完整结构体；rect 由 shell 填。
     match unsafe { Shell_NotifyIconGetRect(&id) } {
-        Ok(rect) => WATCH.set(Some(Watch {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.bottom,
-        })),
-        Err(_) => WATCH.set(None),
+        Ok(rect) => {
+            WATCH.set(Some(Watch {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            }));
+            disarm_retry();
+        }
+        Err(_) => {
+            WATCH.set(None);
+            arm_retry();
+        }
     }
 }
 
@@ -324,6 +349,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         return unsafe { CallNextHookEx(None, code, wparam, lparam) };
     }
     let Some(watch) = WATCH.get() else {
+        // 矩形还未知：让泵线程去查（节流），这一下放行。
+        ask_refresh();
         // SAFETY: as above.
         return unsafe { CallNextHookEx(None, code, wparam, lparam) };
     };
@@ -339,22 +366,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         LRESULT(1)
     } else {
         // miss：节流请求泵线程重查（跨进程调用绝不在钩子回调里做）。
-        let due = LAST_REFRESH.get().is_none_or(|t| t.elapsed() >= REFRESH_IDLE);
-        if due {
-            LAST_REFRESH.set(Some(Instant::now()));
-            let hwnd = PUMP_HWND.get();
-            if hwnd != 0 {
-                // SAFETY: post 到我们自己的活窗口。
-                let _ = unsafe {
-                    PostMessageW(
-                        Some(HWND(hwnd as *mut _)),
-                        WM_RST_REFRESH,
-                        WPARAM(0),
-                        LPARAM(0),
-                    )
-                };
-            }
-        }
+        ask_refresh();
         // SAFETY: 原样放行。
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
@@ -369,8 +381,55 @@ unsafe extern "system" fn pump_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         refresh_rect();
         return LRESULT(0);
     }
+    if msg == WM_TIMER && wparam.0 == RETRY_TIMER {
+        refresh_rect();
+        return LRESULT(0);
+    }
     // SAFETY: 默认处理。
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// 钩子线程：请泵线程重查矩形（节流）。跨进程调用绝不在钩子回调里做。
+fn ask_refresh() {
+    let due = LAST_REFRESH.get().is_none_or(|t| t.elapsed() >= REFRESH_IDLE);
+    if !due {
+        return;
+    }
+    LAST_REFRESH.set(Some(Instant::now()));
+    let hwnd = PUMP_HWND.get();
+    if hwnd != 0 {
+        // SAFETY: post 到我们自己的活窗口。
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(hwnd as *mut _)),
+                WM_RST_REFRESH,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+    }
+}
+
+/// 泵线程：矩形未知时用短定时器反复重试（图标可能还没显示）。
+fn arm_retry() {
+    let hwnd = PUMP_HWND.get();
+    if hwnd != 0 {
+        // SAFETY: 在泵窗口上设定时器，回调是 WM_TIMER。
+        unsafe {
+            SetTimer(Some(HWND(hwnd as *mut _)), RETRY_TIMER, RETRY_MS, None);
+        }
+    }
+}
+
+/// 泵线程：矩形查到了，停掉重试。
+fn disarm_retry() {
+    let hwnd = PUMP_HWND.get();
+    if hwnd != 0 {
+        // SAFETY: 停掉 arm_retry 设的定时器。
+        unsafe {
+            let _ = KillTimer(Some(HWND(hwnd as *mut _)), RETRY_TIMER);
+        }
+    }
 }
 
 /// 引擎侧任务用的：把原始计数换成格数（f64，高分辨率滚轮保留分数）。
