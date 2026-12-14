@@ -55,8 +55,11 @@ nsh test --target windows Shot.test.tsx  # 真实平台截图
 nsh package --target windows -o out --icon assets/app-icon.png
 ```
 
-> 托盘滚轮事件依赖 nsh 的 `Tray.onWheel`（Windows 下由框架装低级鼠标钩子实现）。
-> 在它合入上游发版之前，需要用带该功能的 nsh 构建；见 [PR](https://github.com/longbridge/nsh/pulls)。
+> 托盘滚轮由本项目的 Rust 扩展自己实现，不依赖 nsh 的任何非公开能力，普通 nsh 发行版即可构建。
+> 通知区域只转发点击、从不转发滚轮，所以扩展在自己的消息泵线程上装低级鼠标钩子：
+> 钩子回调只读缓存的图标矩形并投递原始增量，事件在引擎线程换算并回调 JS。
+> （曾向上游提议把该能力放进核心，维护者裁定不收，改为 app 侧实现：
+> [longbridge/nsh#5893](https://github.com/longbridge/nsh/pull/5893)。）
 
 ## 项目结构
 
@@ -68,8 +71,9 @@ src/Panel.tsx            控制面板
 src/ui.tsx               排版原语：Section / Row / Segmented / Toggle / SliderRow
 src/look.ts              设计 token（浅深两套）与滑块、开关外观
 assets/                  托盘图标（按音量 × 主题）、应用图标
-ext/redmispeakertray-native/   Rust 扩展：HID 协议层
+ext/redmispeakertray-native/   Rust 扩展：HID 协议层 + 托盘滚轮
   src/speaker.rs           收发、TLV 解析、#[class] Speaker
+  src/tray_wheel.rs        托盘滚轮：独立泵线程上的低级鼠标钩子 + 图标矩形缓存
   src/win.rs               最小 Win32 FFI（setupapi / hid / kernel32）
 PROTOCOL.md              厂商 HID 协议逆向笔记
 ```
