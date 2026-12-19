@@ -16,6 +16,22 @@ const CMD = {
 } as const;
 
 const EQ_NAMES: ReadonlyArray<readonly [number, string]> = [[0, "均衡"], [1, "低音"], [2, "人声"], [3, "游戏"], [4, "电影"]];
+/**
+ * EQ 预设（−6..+6，10 段：60 125 250 500 1k 2k 4k 8k 16k 20k）。与音效模式无关：
+ * 点一个就把这 10 个值写进当前模式的 EQ 槽，等于一次把滑块拖到位；之后仍可手动微调。
+ * 固件每个音效模式各存一套 EQ（出厂全 0），切模式不会丢。
+ * 依据：这台音箱实测中低频偏多、3k–8k 有凹陷（耳机大家坛频响帖），各预设都先补
+ * 这个坑、再按用途取舍。
+ */
+const EQ_PRESETS: ReadonlyArray<readonly [string, number[]]> = [
+  ["清晰", [0, -1, -2, -1, 0, 1, 3, 3, 2, 0]], // 修箱子声、补清晰度，接近平直
+  ["重低音", [4, 3, 1, 0, 0, 0, 1, 2, 1, 0]], // 下盘加厚，250Hz 不堆（防浑），高频留一点保持清晰
+  ["人声突出", [-1, -1, -2, -1, 1, 3, 3, 2, 0, 0]], // 砍箱子声，2k–4k 把人声推到前面，8k 收着防齿音
+  ["脚步声", [2, 1, 0, 0, 0, 2, 4, 4, 2, 0]], // 脚步/枪声在 2k–8k，拉高定位感；低频给点冲击
+  ["影院", [3, 2, 0, 0, 0, 1, 2, 3, 2, 0]], // 低频氛围 + 对白清晰(2–4k) + 高频宽敞感
+  ["平直", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]], // 全零（出厂状态）
+];
+const sameBands = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 const LIGHT_NAMES: ReadonlyArray<readonly [number, string]> = [[1, "律动"], [2, "霓虹"], [3, "极光"], [4, "炉火"], [5, "呼吸"]];
 const COLOR_NAMES: ReadonlyArray<readonly [number, string]> = [[0, "红"], [1, "蓝"], [2, "紫"]];
 const SPEED_NAMES: ReadonlyArray<readonly [number, string]> = [[0, "标准"], [1, "快"]];
@@ -45,6 +61,7 @@ export function Panel(props: {
   const sc = () => props.scheme();
   const hint = signal("");
   const eqDraft = signal<number[] | null>(null);
+  const confirmZero = signal(false); // 归零要点两下：一把抹平当前模式的曲线太容易误触。
   let eqTimer: ReturnType<typeof setTimeout> | undefined;
   let hintTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => { clearTimeout(hintTimer); clearTimeout(eqTimer); });
@@ -64,17 +81,26 @@ export function Panel(props: {
     } catch (e) { show(String(e)); }
   };
 
-  const sendEq = async (bands: number[]) => {
+  /** 把 10 段真正写给设备；失败时撤回本地预演，面板按设备实际值重画。 */
+  const writeEq = async (bands: number[]) => {
+    try {
+      const r = await props.speaker.setEqualizer(bands);
+      if (r !== "ack") show(`EQ 写入失败: ${r}`);
+    } catch (e) { show(String(e)); }
+    eqDraft.set(null);
+    props.onChange();
+  };
+  /** 拖滑块：连续改动防抖 400ms，停下再写。 */
+  const sendEq = (bands: number[]) => {
     eqDraft.set(bands);
     clearTimeout(eqTimer);
-    eqTimer = setTimeout(async () => {
-      try {
-        const r = await props.speaker.setEqualizer(bands);
-        if (r !== "ack") show(`EQ 写入失败: ${r}`);
-        eqDraft.set(null);
-        props.onChange();
-      } catch (e) { show(String(e)); }
-    }, 400);
+    eqTimer = setTimeout(() => void writeEq(bands), 400);
+  };
+  /** 点预设 / 归零：离散动作，立刻写，不防抖（防抖的定时器会被快速连点或重渲染清掉）。 */
+  const sendEqNow = (bands: number[]) => {
+    clearTimeout(eqTimer);
+    eqDraft.set(bands);
+    void writeEq(bands);
   };
 
   const bands = () => eqDraft() ?? props.status()?.equalizerBands ?? [];
@@ -122,9 +148,25 @@ export function Panel(props: {
 
       <Section scheme={sc} title="音效">
         <Segmented scheme={sc} value={props.status()?.equalizerIndex} options={EQ_NAMES} onChange={(v) => void send(CMD.equalizerIndex, v, "音效模式")} />
+        {/* 预设与模式无关：点一个就把 10 段写进当前模式，相当于一次把滑块拖到位。 */}
+        <View class="pt-2">
+          <Text style={{ color: t().base }} class="text-[12px]">套用 EQ 预设</Text>
+          <View class="flex-row flex-wrap gap-1.5 pt-1.5">
+            {EQ_PRESETS.map(([name, curve]) => (
+              <SmallButton scheme={sc} label={sameBands(bands(), curve as number[]) ? name + " ✓" : name} onPress={() => { confirmZero.set(false); void sendEqNow([...curve]); }} />
+            ))}
+          </View>
+        </View>
         <View class="flex-row items-center justify-between pt-1">
-          <Text style={{ color: t().faint }} class="text-[11px]">10 段 EQ · <Text style={{ color: t().faint }} class="font-mono text-[10px] tabular-nums">±6 dB</Text></Text>
-          <SmallButton scheme={sc} label="归零" onPress={() => void sendEq([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])} />
+          <Text style={{ color: t().faint }} class="text-[11px]">当前模式（{EQ_NAMES.find(([id]) => id === props.status()?.equalizerIndex)?.[1] ?? "—"}）的 10 段 EQ · <Text style={{ color: t().faint }} class="font-mono text-[10px] tabular-nums">±6 dB</Text></Text>
+          {confirmZero() ? (
+            <View class="flex-row gap-1.5">
+              <SmallButton scheme={sc} label="确认归零" onPress={() => { confirmZero.set(false); void sendEqNow([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); }} />
+              <SmallButton scheme={sc} label="取消" onPress={() => confirmZero.set(false)} />
+            </View>
+          ) : (
+            <SmallButton scheme={sc} label="归零" onPress={() => confirmZero.set(true)} />
+          )}
         </View>
         <View class="h-[100px] flex-row justify-between">
           <EqBand scheme={sc} i={0} value={bands()[0] ?? 0} onChange={(v) => changeBand(0, v)} />
