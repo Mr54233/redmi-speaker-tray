@@ -49,6 +49,9 @@ export function Panel(props: {
   onSchemeChoice: (c: "system" | "light" | "dark") => void;
   autostart: Signal<boolean>;
   onAutostart: (on: boolean) => void;
+  /** 静默自启：自启时不展开面板（只留托盘图标）。 */
+  silentAutostart: Signal<boolean>;
+  onSilentAutostart: (on: boolean) => void;
   /** 滚轮音量提示的位置。 */
   osdPos: Signal<"bottom" | "center">;
   onOsdPos: (p: "bottom" | "center") => void;
@@ -221,6 +224,7 @@ export function Panel(props: {
           />
         </SelectRow>
         <Toggle scheme={sc} label="开机自动启动" checked={props.autostart()} onChange={(on) => props.onAutostart(on)} />
+        <Toggle scheme={sc} label="静默自启（不打开面板）" checked={props.silentAutostart()} onChange={(on) => props.onSilentAutostart(on)} />
         <Toggle scheme={sc} label="旋钮音量提示" checked={props.knobOsd()} onChange={(on) => props.onKnobOsd(on)} />
         <SelectRow scheme={sc} label="音量提示位置">
           <Segmented

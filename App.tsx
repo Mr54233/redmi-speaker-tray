@@ -1,7 +1,7 @@
 // Redmi 电脑音箱托盘控制（nsh 版）：托盘 + 控制面板 + 音量提示（滚轮、旋钮）。
 import { cleanup, colorScheme, effect, Image, mount, setColorScheme, Scroll, type Bounds, type Signal, signal, Storage, Text, View } from "nsh";
 import { Window, Tray, Application, displays, type WindowRef } from "nsh/desktop";
-import { Speaker, type SpeakerStatus } from "redmispeakertray-native";
+import { Speaker, Autostart, type SpeakerStatus } from "redmispeakertray-native";
 import { Panel } from "./src/Panel";
 import { theme, type Scheme } from "./src/look";
 // 托盘图标：按音量分档，深浅两套（Windows 通知区域的原生做法：线条随主题色）。
@@ -200,11 +200,30 @@ function App() {
 
   // ---- 开机自启 ----
   const autostart = signal(false);
-  void Application.launchAtLogin().then((on) => autostart.set(on)).catch(() => {});
+  void Application.launchAtLogin().then((on) => {
+    autostart.set(on);
+    // 旧安装的登录项没有 --autostart 标记：开着自启就顺手补上。
+    if (on) { try { Autostart.markLoginItem(); } catch { /* 忽略 */ } }
+  }).catch(() => {});
   const setAutostart = (on: boolean) => {
     autostart.set(on);
-    void Application.setLaunchAtLogin(on).catch((e) => console.warn("开机自启设置失败", e));
+    void Application.setLaunchAtLogin(on)
+      // nsh 写的登录项命令只有 exe 路径；补上 --autostart 标记，登录拉起时才知道是自启。
+      .then(() => { if (on) { try { Autostart.markLoginItem(); } catch (e) { console.warn("自启标记失败", e); } } })
+      .catch((e) => console.warn("开机自启设置失败", e));
   };
+  // 静默自启（默认开）：登录项拉起时不展开面板，只留托盘图标。关掉则自启时像手动
+  // 打开一样把面板弹出来。只影响「登录自启」这一次启动；手动启动始终只留托盘。
+  const silentAutostart = signal(true);
+  const setSilentAutostart = (on: boolean) => {
+    silentAutostart.set(on);
+    void Storage.setItem("silentAutostart", on ? "on" : "off");
+  };
+  void Storage.getItem("silentAutostart").then((v) => {
+    const silent = v !== "off";
+    silentAutostart.set(silent);
+    if (!silent && Autostart.launchedByLogin()) shown.set(true);
+  });
 
   // ---- 托盘滚轮（app 侧 Rust 扩展实现；上游裁决核心不收托盘滚轮事件）----
   // 默认关闭；开启时 speaker.enable_wheel 在 Rust 里装钩子并回调本组件的
@@ -321,7 +340,7 @@ function App() {
         onClosePress={closePanel}
         onOpenChange={(e) => { if (!e.open) shown.set(false); }}
       >
-        <PanelBody status={status} schemeChoice={schemeChoice} onSchemeChoice={setSchemeChoice} autostart={autostart} onAutostart={setAutostart} osdPos={osdPos} onOsdPos={setOsdPos} knobOsd={knobOsd} onKnobOsd={setKnobOsd} onVolumeSent={markPendingVolume} refresh={refresh} />
+        <PanelBody status={status} schemeChoice={schemeChoice} onSchemeChoice={setSchemeChoice} autostart={autostart} onAutostart={setAutostart} silentAutostart={silentAutostart} onSilentAutostart={setSilentAutostart} osdPos={osdPos} onOsdPos={setOsdPos} knobOsd={knobOsd} onKnobOsd={setKnobOsd} onVolumeSent={markPendingVolume} refresh={refresh} />
       </Window>
       <Osd level={osdLevel} scheme={scheme} osdRef={osd} />
     </>
@@ -335,6 +354,8 @@ function PanelBody(props: {
   onSchemeChoice: (c: SchemeChoice) => void;
   autostart: Signal<boolean>;
   onAutostart: (on: boolean) => void;
+  silentAutostart: Signal<boolean>;
+  onSilentAutostart: (on: boolean) => void;
   osdPos: Signal<OsdPos>;
   onOsdPos: (p: OsdPos) => void;
   knobOsd: Signal<boolean>;
@@ -367,6 +388,8 @@ function PanelBody(props: {
           onSchemeChoice={props.onSchemeChoice}
           autostart={props.autostart}
           onAutostart={props.onAutostart}
+          silentAutostart={props.silentAutostart}
+          onSilentAutostart={props.onSilentAutostart}
           osdPos={props.osdPos}
           onOsdPos={props.onOsdPos}
           knobOsd={props.knobOsd}

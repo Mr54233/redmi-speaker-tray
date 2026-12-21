@@ -12,6 +12,8 @@ mod speaker;
 #[cfg(target_os = "windows")]
 mod tray_wheel;
 #[cfg(target_os = "windows")]
+mod autostart;
+#[cfg(target_os = "windows")]
 mod win;
 
 use nsh_core::prelude::*;
@@ -21,5 +23,6 @@ use nsh_core::prelude::*;
 fn native(registry: &mut Registry) {
     #[cfg(target_os = "windows")]
     registry
-        .class::<speaker::Speaker>();
+        .class::<speaker::Speaker>()
+        .module::<autostart::Autostart>();
 }
